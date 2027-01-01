@@ -6,9 +6,7 @@
 
 import { SONGS, midiToNoteName, isBlackKey, getSongDurationBeats, parseMidiFile } from './songs.js';
 import { AudioEngine } from './audio.js';
-import { registerComponents } from './components.js';
-
-registerComponents();
+import './components.js';
 
 const PIANO_START = 48; // C3
 const PIANO_END = 72;   // C5

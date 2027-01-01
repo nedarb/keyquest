@@ -439,3 +439,6 @@ export function registerComponents() {
     customElements.define('kq-results-modal', KqResultsModal);
   }
 }
+
+// Auto-register when imported
+registerComponents();

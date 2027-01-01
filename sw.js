@@ -1,4 +1,4 @@
-const CACHE_NAME = 'keyquest-v8';
+const CACHE_NAME = 'keyquest-v9';
 const PRECACHE_ASSETS = [
   './',
   './index.html',
