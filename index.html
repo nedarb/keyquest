@@ -72,7 +72,10 @@
       <div class="mic-strip-left">
         <span class="mic-live-dot"></span>
         <span class="mic-strip-label">Listening</span>
-        <div class="mic-meter" aria-hidden="true"><div id="mic-meter-fill" class="mic-meter-fill"></div></div>
+        <div class="mic-meter" aria-hidden="true">
+          <div id="mic-meter-fill" class="mic-meter-fill"></div>
+          <div id="mic-gate-marker" class="mic-gate-marker" title="Sensitivity threshold"></div>
+        </div>
       </div>
       <div class="mic-readout">
         <span>Heard:</span>
@@ -82,6 +85,7 @@
       <div class="mic-sens">
         <label for="mic-sens-slider">Sensitivity</label>
         <input id="mic-sens-slider" type="range" min="0" max="1" step="0.05" value="0.65" />
+        <span id="mic-sens-value" class="stat-mono">65%</span>
       </div>
     </div>
 

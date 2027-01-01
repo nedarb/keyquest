@@ -27,7 +27,9 @@ export class AudioEngine {
     this.micBuffer = null;
     this.micRunning = false;
     this.micRaf = null;
-    this.micSensitivity = 0.018; // RMS threshold (lower = more sensitive)
+    this.micSensNormalized = 0.65;
+    this.micSensitivity = 0.0054; // RMS threshold (lower = more sensitive)
+    this.setMicSensitivity(0.65);
     this.lastDetectedMidi = null;
     this.lastDetectedAt = 0;
     this.stableCount = 0;
@@ -199,6 +201,10 @@ export class AudioEngine {
         autoGainControl: false,
       },
     });
+    // iOS Safari can suspend/interrupt AudioContext while the permission prompt is open
+    if (this.ctx.state !== 'running') {
+      await this.ctx.resume().catch(() => {});
+    }
     this.micSource = this.ctx.createMediaStreamSource(this.micStream);
     this.micAnalyser = this.ctx.createAnalyser();
     this.micAnalyser.fftSize = 4096;
@@ -225,16 +231,21 @@ export class AudioEngine {
       this.onNoteOff(this.lastDetectedMidi, 'mic');
       this.lastDetectedMidi = null;
     }
-    this.onPitchReadout({ active: false, rms: 0, note: '--', freq: 0, cents: 0 });
+    this.onPitchReadout({ active: false, rms: 0, gate: this.micSensitivity, note: '--', freq: 0, cents: 0 });
   }
 
   setMicSensitivity(value) {
-    // Slider 0..1 -> RMS threshold 0.045..0.006
-    this.micSensitivity = 0.045 - value * 0.039;
+    const v = Math.max(0, Math.min(1, Number.isFinite(Number(value)) ? Number(value) : 0.65));
+    this.micSensNormalized = v;
+    // Logarithmic RMS threshold: 0.06 (v=0, strict) -> 0.0015 (v=1, very sensitive)
+    this.micSensitivity = 0.06 * Math.pow(0.0015 / 0.06, v);
   }
 
   loopMic() {
     if (!this.micRunning) return;
+    if (this.ctx && this.ctx.state !== 'running') {
+      this.ctx.resume().catch(() => {});
+    }
     this.micAnalyser.getFloatTimeDomainData(this.micBuffer);
     const result = this.detectPitch(this.micBuffer, this.ctx.sampleRate);
 
@@ -246,6 +257,7 @@ export class AudioEngine {
       this.onPitchReadout({
         active: true,
         rms: result.rms,
+        gate: this.micSensitivity,
         freq: result.freq,
         midi,
         note: midiToNoteName(midi),
@@ -283,6 +295,7 @@ export class AudioEngine {
       this.onPitchReadout({
         active: true,
         rms: result.rms,
+        gate: this.micSensitivity,
         freq: 0,
         midi: null,
         note: '--',
@@ -306,23 +319,10 @@ export class AudioEngine {
       return { freq: -1, rms };
     }
 
-    // Trim edges where amplitude is low
-    let r1 = 0;
-    let r2 = size - 1;
-    const thres = 0.2;
-    for (let i = 0; i < size / 2; i++) {
-      if (Math.abs(buf[i]) < thres) { r1 = i; break; }
-    }
-    for (let i = 1; i < size / 2; i++) {
-      if (Math.abs(buf[size - i]) < thres) { r2 = size - i; break; }
-    }
-
-    const slice = buf.subarray(r1, r2);
-    const n = slice.length;
-    if (n < 64) return { freq: -1, rms };
-
+    const n = size;
     const minLag = Math.floor(sampleRate / 1400);
     const maxLag = Math.min(n - 2, Math.floor(sampleRate / 80));
+    const corrThreshold = 0.58;
 
     let bestLag = -1;
     let bestCorr = 0;
@@ -335,22 +335,22 @@ export class AudioEngine {
       let normB = 0;
       const limit = n - lag;
       for (let i = 0; i < limit; i += 2) {
-        const a = slice[i];
-        const b = slice[i + lag];
+        const a = buf[i];
+        const b = buf[i + lag];
         sum += a * b;
         normA += a * a;
         normB += b * b;
       }
       const corr = sum / (Math.sqrt(normA * normB) + 1e-9);
       if (corr < 0.35) foundDip = true;
-      if (foundDip && corr > 0.72 && corr > bestCorr && corr >= lastCorr) {
+      if (foundDip && corr > corrThreshold && corr > bestCorr && corr >= lastCorr) {
         bestCorr = corr;
         bestLag = lag;
       }
       lastCorr = corr;
     }
 
-    if (bestLag === -1 || bestCorr < 0.72) {
+    if (bestLag === -1 || bestCorr < corrThreshold) {
       return { freq: -1, rms };
     }
 

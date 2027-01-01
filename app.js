@@ -17,6 +17,7 @@ const STORAGE_KEY = 'keyquest_progress_v1';
 const CUSTOM_SONGS_KEY = 'keyquest_custom_songs_v1';
 const VISUAL_MODE_KEY = 'keyquest_visual_mode_v1';
 const SHOW_KEYBOARD_KEY = 'keyquest_show_keyboard_v1';
+const MIC_SENS_KEY = 'keyquest_mic_sens_v1';
 
 // Computer keyboard bindings -> MIDI
 const KEY_MAP = {
@@ -55,9 +56,11 @@ const el = {
   btnMicLabel: document.getElementById('btn-mic-label'),
   micStrip: document.getElementById('mic-strip'),
   micMeterFill: document.getElementById('mic-meter-fill'),
+  micGateMarker: document.getElementById('mic-gate-marker'),
   micNote: document.getElementById('mic-note'),
   micCents: document.getElementById('mic-cents'),
   micSensSlider: document.getElementById('mic-sens-slider'),
+  micSensValue: document.getElementById('mic-sens-value'),
   btnMidi: document.getElementById('btn-midi'),
   btnMidiLabel: document.getElementById('btn-midi-label'),
   midiFileInput: document.getElementById('midi-file-input'),
@@ -1604,14 +1607,41 @@ async function handleToggleMic() {
   }
 }
 
+function rmsToMeterPct(rms) {
+  return Math.max(0, Math.min(100, Math.sqrt(Math.max(0, rms) / 0.12) * 100));
+}
+
+function applyMicSensitivity(value) {
+  const v = Math.max(0, Math.min(1, Number.isFinite(Number(value)) ? Number(value) : 0.65));
+  audio.setMicSensitivity(v);
+  try {
+    localStorage.setItem(MIC_SENS_KEY, String(v));
+  } catch (_) {}
+  if (el.micSensSlider && Number(el.micSensSlider.value) !== v) {
+    el.micSensSlider.value = String(v);
+  }
+  if (el.micSensValue) {
+    el.micSensValue.textContent = `${Math.round(v * 100)}%`;
+  }
+  if (el.micGateMarker) {
+    el.micGateMarker.style.left = `${rmsToMeterPct(audio.micSensitivity)}%`;
+  }
+}
+
 function updateMicReadout(info) {
+  const gate = typeof info.gate === 'number' ? info.gate : audio.micSensitivity;
+  if (el.micGateMarker) {
+    el.micGateMarker.style.left = `${rmsToMeterPct(gate)}%`;
+  }
   if (!info.active) {
     el.micMeterFill.style.width = '0%';
+    el.micMeterFill.classList.remove('above-gate');
     el.micNote.textContent = '--';
     el.micCents.textContent = '0¢';
     return;
   }
-  el.micMeterFill.style.width = `${Math.min(100, Math.round(info.rms * 600))}%`;
+  el.micMeterFill.style.width = `${rmsToMeterPct(info.rms)}%`;
+  el.micMeterFill.classList.toggle('above-gate', info.rms >= gate);
   el.micNote.textContent = info.note;
   el.micCents.textContent = info.freq > 0 ? `${info.cents >= 0 ? '+' : ''}${info.cents}¢` : '—';
 }
@@ -1754,7 +1784,10 @@ el.resultsModal.addEventListener('next-level', () => {
 
 el.btnMic.addEventListener('click', handleToggleMic);
 el.micSensSlider.addEventListener('input', (e) => {
-  audio.setMicSensitivity(parseFloat(e.target.value));
+  applyMicSensitivity(parseFloat(e.target.value));
+});
+el.micSensSlider.addEventListener('change', (e) => {
+  applyMicSensitivity(parseFloat(e.target.value));
 });
 el.btnMidi.addEventListener('click', handleConnectMidi);
 
@@ -1906,6 +1939,12 @@ if ('serviceWorker' in navigator) {
 
 // ---------- INIT ----------
 el.piano.setPcLabels(MIDI_TO_PC_LABEL);
+try {
+  const savedSens = localStorage.getItem(MIC_SENS_KEY);
+  applyMicSensitivity(savedSens !== null ? parseFloat(savedSens) : parseFloat(el.micSensSlider.value));
+} catch (_) {
+  applyMicSensitivity(0.65);
+}
 setVisualMode(state.visualMode);
 setKeyboardVisible(state.showKeyboard);
 renderMap();
