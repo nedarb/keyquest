@@ -15,6 +15,8 @@ const PIANO_END = 72;   // C5
 const LOOKAHEAD_BEATS = 4.2;
 const STORAGE_KEY = 'keyquest_progress_v1';
 const CUSTOM_SONGS_KEY = 'keyquest_custom_songs_v1';
+const VISUAL_MODE_KEY = 'keyquest_visual_mode_v1';
+const SHOW_KEYBOARD_KEY = 'keyquest_show_keyboard_v1';
 
 // Computer keyboard bindings -> MIDI
 const KEY_MAP = {
@@ -75,6 +77,9 @@ const el = {
   scrubberThumb: document.getElementById('scrubber-thumb'),
   btnLoopToggle: document.getElementById('btn-loop-toggle'),
 
+  stageFrame: document.querySelector('.stage-frame'),
+  stageWrap: document.getElementById('stage-wrap'),
+  viewToggleBtns: Array.from(document.querySelectorAll('.view-toggle-btn')),
   canvas: document.getElementById('highway-canvas'),
   judgmentBadge: document.getElementById('judgment-badge'),
   targetPrompt: document.getElementById('target-prompt'),
@@ -90,6 +95,7 @@ const el = {
   btnMetronome: document.getElementById('btn-metronome'),
   btnBacking: document.getElementById('btn-backing'),
   btnLabels: document.getElementById('btn-labels'),
+  btnKeyboard: document.getElementById('btn-keyboard'),
   btnErrSound: document.getElementById('btn-err-sound'),
 
   coachStrip: document.getElementById('coach-strip'),
@@ -144,6 +150,14 @@ const state = {
   filterLevel: 'all',
   filterComp: 'all',
   view: 'map',
+  visualMode: (() => {
+    try {
+      const saved = localStorage.getItem(VISUAL_MODE_KEY);
+      return saved === 'staff' ? 'staff' : 'highway';
+    } catch (_) {
+      return 'highway';
+    }
+  })(),
   currentSong: SONGS[0],
   mode: 'wait',
   handFilter: 'both',
@@ -151,6 +165,14 @@ const state = {
   metronomeOn: true,
   backingOn: true,
   showLabels: true,
+  showKeyboard: (() => {
+    try {
+      const saved = localStorage.getItem(SHOW_KEYBOARD_KEY);
+      return saved === 'false' ? false : true;
+    } catch (_) {
+      return true;
+    }
+  })(),
   errorSoundOn: true,
 
   isPlaying: false,
@@ -192,6 +214,26 @@ const audio = new AudioEngine({
   onMidiStatus: (status) => updateMidiStatus(status),
 });
 
+function computeFallbackKeyGeometry(width) {
+  const geom = new Map();
+  let whiteCount = 0;
+  for (let m = PIANO_START; m <= PIANO_END; m++) {
+    if (!isBlackKey(m)) whiteCount++;
+  }
+  const whiteW = width / whiteCount;
+  let whiteIdx = 0;
+  for (let m = PIANO_START; m <= PIANO_END; m++) {
+    if (!isBlackKey(m)) {
+      geom.set(m, { x: whiteIdx * whiteW, w: whiteW, isBlack: false });
+      whiteIdx++;
+    } else {
+      const bw = whiteW * 0.62;
+      geom.set(m, { x: whiteIdx * whiteW - bw / 2, w: bw, isBlack: true });
+    }
+  }
+  return geom;
+}
+
 function measureCanvasAndKeys() {
   const wrap = el.canvas.parentElement;
   if (!wrap) return;
@@ -203,7 +245,12 @@ function measureCanvasAndKeys() {
   el.canvas.height = Math.round(rect.height * dpr);
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-  state.keyGeometry = el.piano.getKeyGeometry();
+  if (state.showKeyboard) {
+    const measured = el.piano.getKeyGeometry();
+    state.keyGeometry = measured.size > 0 ? measured : computeFallbackKeyGeometry(rect.width);
+  } else {
+    state.keyGeometry = computeFallbackKeyGeometry(rect.width);
+  }
 }
 
 // ---------- VIEW & LEVEL MAP ----------
@@ -382,6 +429,43 @@ function updateTempoUi() {
   el.tempoReadout.textContent = `${state.tempoPct}% · ${effBpm} BPM`;
 }
 
+function setVisualMode(mode) {
+  state.visualMode = mode === 'staff' ? 'staff' : 'highway';
+  try {
+    localStorage.setItem(VISUAL_MODE_KEY, state.visualMode);
+  } catch (_) {}
+  if (el.stageWrap) {
+    el.stageWrap.classList.toggle('staff-mode', state.visualMode === 'staff');
+  }
+  el.viewToggleBtns.forEach((b) => {
+    b.classList.toggle('active', b.dataset.viewMode === state.visualMode);
+  });
+  state.particles = [];
+  if (state.view === 'studio') {
+    measureCanvasAndKeys();
+    renderFrame();
+  }
+}
+
+function setKeyboardVisible(visible) {
+  state.showKeyboard = Boolean(visible);
+  try {
+    localStorage.setItem(SHOW_KEYBOARD_KEY, String(state.showKeyboard));
+  } catch (_) {}
+  if (el.stageFrame) {
+    el.stageFrame.classList.toggle('keyboard-hidden', !state.showKeyboard);
+  }
+  if (el.btnKeyboard) {
+    el.btnKeyboard.classList.toggle('active', state.showKeyboard);
+  }
+  if (state.view === 'studio') {
+    requestAnimationFrame(() => {
+      measureCanvasAndKeys();
+      renderFrame();
+    });
+  }
+}
+
 function setMode(mode) {
   state.mode = mode;
   el.modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
@@ -426,21 +510,35 @@ function handleIncomingNoteOff(midi, source = 'pointer') {
   el.piano.setPressed(midi, false);
 }
 
-function spawnHitParticles(midi, color = '#f6c453') {
-  const geom = state.keyGeometry.get(midi);
-  if (!geom) return;
+function spawnHitParticles(midi, color = '#f6c453', hand = 'R') {
   const rect = el.canvas.getBoundingClientRect();
-  const hitY = rect.height - 14;
-  const cx = geom.x + geom.w / 2;
+  let cx;
+  let cy;
+  if (state.visualMode === 'staff') {
+    const layout = getStaffLayout(rect.width, rect.height);
+    const staff = hand === 'L' ? 'bass' : 'treble';
+    const info = midiToDiatonicInfo(midi);
+    cx = layout.playheadX;
+    cy = diatonicToY(info.step, staff, layout);
+  } else {
+    const geom = state.keyGeometry.get(midi);
+    if (!geom) return;
+    cx = geom.x + geom.w / 2;
+    cy = rect.height - 14;
+  }
 
   for (let i = 0; i < 12; i++) {
-    const angle = Math.PI + (Math.random() - 0.5) * Math.PI;
-    const speed = 1.6 + Math.random() * 4.2;
+    const angle = state.visualMode === 'staff'
+      ? Math.random() * Math.PI * 2
+      : Math.PI + (Math.random() - 0.5) * Math.PI;
+    const speed = state.visualMode === 'staff'
+      ? 1.2 + Math.random() * 3.2
+      : 1.6 + Math.random() * 4.2;
     state.particles.push({
       x: cx,
-      y: hitY,
+      y: cy,
       vx: Math.cos(angle) * speed,
-      vy: Math.sin(angle) * speed - 1.2,
+      vy: Math.sin(angle) * speed - (state.visualMode === 'staff' ? 0.3 : 1.2),
       life: 1,
       size: 2.5 + Math.random() * 3.5,
       color,
@@ -520,7 +618,7 @@ function checkWaitModeNote(midi) {
     state.maxCombo = Math.max(state.maxCombo, state.combo);
     state.score += 100 + Math.min(100, state.combo * 10);
     el.piano.flashKey(midi, 'hit-flash');
-    spawnHitParticles(midi, match.hand === 'L' ? '#58cfcf' : '#f6c453');
+    spawnHitParticles(midi, match.hand === 'L' ? '#58cfcf' : '#f6c453', match.hand);
     showJudgment(state.combo >= 8 ? `NICE! ${state.combo}×` : 'NICE!', 'perfect');
 
     if (state.combo === 12) {
@@ -596,7 +694,7 @@ function checkFlowModeNote(midi) {
       showJudgment('GOOD', 'good');
     }
     el.piano.flashKey(midi, 'hit-flash');
-    spawnHitParticles(midi, best.hand === 'L' ? '#58cfcf' : '#f6c453');
+    spawnHitParticles(midi, best.hand === 'L' ? '#58cfcf' : '#f6c453', best.hand);
   } else {
     el.piano.flashKey(midi, 'wrong-flash');
     state.mistakes++;
@@ -756,7 +854,7 @@ function tick(now) {
             const durSec = n.dur / beatsPerSec;
             audio.playNote(n.midi, 0.78, durSec, false);
             el.piano.flashKey(n.midi, 'hit-flash');
-            spawnHitParticles(n.midi, n.hand === 'L' ? '#58cfcf' : '#f6c453');
+            spawnHitParticles(n.midi, n.hand === 'L' ? '#58cfcf' : '#f6c453', n.hand);
             el.targetPrompt.textContent = `Demo: ${midiToNoteName(n.midi)}`;
           }
         }
@@ -794,6 +892,14 @@ function tick(now) {
 
 // ---------- CANVAS RENDERER ----------
 function renderFrame() {
+  if (state.visualMode === 'staff') {
+    renderStaffFrame();
+  } else {
+    renderHighwayFrame();
+  }
+}
+
+function renderHighwayFrame() {
   const rect = el.canvas.getBoundingClientRect();
   const w = rect.width;
   const h = rect.height;
@@ -894,11 +1000,569 @@ function renderFrame() {
   ctx.fillStyle = grad;
   ctx.fillRect(0, hitY - 2, w, 4);
 
+  updateAndDrawParticles(0.14);
+}
+
+// ---------- GRAND STAFF (SHEET MUSIC) RENDERER ----------
+const SEMITONE_TO_DIATONIC = [
+  { letter: 0, sharp: false, name: 'C' },  // C
+  { letter: 0, sharp: true,  name: 'C#' }, // C#
+  { letter: 1, sharp: false, name: 'D' },  // D
+  { letter: 1, sharp: true,  name: 'D#' }, // D#
+  { letter: 2, sharp: false, name: 'E' },  // E
+  { letter: 3, sharp: false, name: 'F' },  // F
+  { letter: 3, sharp: true,  name: 'F#' }, // F#
+  { letter: 4, sharp: false, name: 'G' },  // G
+  { letter: 4, sharp: true,  name: 'G#' }, // G#
+  { letter: 5, sharp: false, name: 'A' },  // A
+  { letter: 5, sharp: true,  name: 'A#' }, // A#
+  { letter: 6, sharp: false, name: 'B' },  // B
+];
+
+function midiToDiatonicInfo(midi) {
+  const octave = Math.floor(midi / 12) - 1;
+  const semi = ((midi % 12) + 12) % 12;
+  const entry = SEMITONE_TO_DIATONIC[semi];
+  // Diatonic step relative to Middle C (C4 = 0)
+  return {
+    step: (octave - 4) * 7 + entry.letter,
+    sharp: entry.sharp,
+    name: entry.name,
+    octave,
+  };
+}
+
+function getStaffLayout(w, h) {
+  const lineGap = Math.max(9.0, Math.min(11.5, (h - 118) / 13.5));
+  const halfGap = lineGap / 2;
+  const staffHeight = lineGap * 4;
+  // Reserve space at top for view toggle/legend and treble clef ascender, bottom for pedal lane + prompt
+  const topMargin = Math.max(68, h * 0.23);
+  const trebleTop = topMargin;
+  const trebleBottom = trebleTop + staffHeight;
+  const interStaffGap = Math.max(lineGap * 3.4, 38);
+  const bassTop = trebleBottom + interStaffGap;
+  const bassBottom = bassTop + staffHeight;
+  const headerX = 28;
+  const headerWidth = 92;
+  const playheadX = headerX + headerWidth + Math.min(64, Math.max(40, w * 0.06));
+  const pxPerBeat = Math.max(56, Math.min(82, (w - playheadX - 30) / 7.5));
+  const pedalLaneY = Math.min(h - 44, bassBottom + Math.max(20, lineGap * 1.9));
+
+  return {
+    w,
+    h,
+    lineGap,
+    halfGap,
+    trebleTop,
+    trebleBottom,
+    bassTop,
+    bassBottom,
+    headerX,
+    headerWidth,
+    playheadX,
+    pxPerBeat,
+    pedalLaneY,
+  };
+}
+
+function diatonicToY(step, staff, layout) {
+  if (staff === 'treble') {
+    // Bottom line of treble staff is E4 (step 2)
+    return layout.trebleBottom - (step - 2) * layout.halfGap;
+  }
+  // Bottom line of bass staff is G2 (step -10)
+  return layout.bassBottom - (step - -10) * layout.halfGap;
+}
+
+function drawTrebleClef(x, layout) {
+  const g = layout.lineGap;
+  const gLineY = layout.trebleBottom - g; // G4 line (2nd from bottom)
+  ctx.save();
+  ctx.translate(x, gLineY);
+  const s = g / 10.5;
+  ctx.scale(s, s);
+  ctx.strokeStyle = '#241f1a';
+  ctx.fillStyle = '#241f1a';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+
+  // Inner spiral around G line
+  ctx.beginPath();
+  ctx.moveTo(0, 7);
+  ctx.bezierCurveTo(-11, 7, -11, -11, 2, -11);
+  ctx.bezierCurveTo(13, -11, 13, 9, 0, 10);
+  ctx.bezierCurveTo(-15, 11, -16, -15, -2, -26);
+  ctx.bezierCurveTo(10, -35, 10, -49, 3, -50);
+  ctx.bezierCurveTo(-2, -50, -3, -38, -1, -24);
+  ctx.lineTo(4, 21);
+  ctx.bezierCurveTo(5, 29, -4, 31, -7, 25);
+  ctx.stroke();
+
+  // Bottom curl ball
+  ctx.beginPath();
+  ctx.arc(-6.5, 23.5, 3.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawBassClef(x, layout) {
+  const g = layout.lineGap;
+  const fLineY = layout.bassTop + g; // F3 line (2nd from top)
+  ctx.save();
+  ctx.translate(x, fLineY);
+  const s = g / 10.5;
+  ctx.scale(s, s);
+  ctx.fillStyle = '#241f1a';
+  ctx.strokeStyle = '#241f1a';
+  ctx.lineCap = 'round';
+
+  // Starting dot on F line
+  ctx.beginPath();
+  ctx.arc(-6, -1, 4.4, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Main sweeping hook
+  ctx.lineWidth = 3.2;
+  ctx.beginPath();
+  ctx.moveTo(-7, -2);
+  ctx.bezierCurveTo(-6, -13, 12, -13, 12, 1);
+  ctx.bezierCurveTo(12, 14, -2, 23, -10, 27);
+  ctx.stroke();
+
+  // Two dots flanking the F line
+  ctx.beginPath();
+  ctx.arc(17.5, -5.2, 2.2, 0, Math.PI * 2);
+  ctx.arc(17.5, 5.2, 2.2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawGrandBrace(x, topY, bottomY) {
+  const midY = (topY + bottomY) / 2;
+  const span = bottomY - topY;
+  ctx.save();
+  ctx.strokeStyle = '#2d2620';
+  ctx.lineWidth = 2.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(x + 2, topY);
+  ctx.bezierCurveTo(x - 10, topY + span * 0.08, x - 3, midY - span * 0.14, x - 13, midY);
+  ctx.bezierCurveTo(x - 3, midY + span * 0.14, x - 10, bottomY - span * 0.08, x + 2, bottomY);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function drawTimeSignature(x, layout, beatsPerMeasure) {
+  const g = layout.lineGap;
+  ctx.save();
+  ctx.fillStyle = '#241f1a';
+  ctx.font = `700 ${Math.round(g * 2.15)}px "Fraunces", Georgia, serif`;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+
+  // Treble staff
+  ctx.fillText(String(beatsPerMeasure), x, layout.trebleTop + g * 1.05);
+  ctx.fillText('4', x, layout.trebleTop + g * 3.05);
+
+  // Bass staff
+  ctx.fillText(String(beatsPerMeasure), x, layout.bassTop + g * 1.05);
+  ctx.fillText('4', x, layout.bassTop + g * 3.05);
+  ctx.restore();
+}
+
+function drawLedgerLines(x, step, staff, layout, color) {
+  const halfW = layout.lineGap * 0.92;
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.4;
+  ctx.beginPath();
+
+  if (staff === 'treble') {
+    // Below E4 (step 2): ledger lines at even steps <= 0 (C4=0, A3=-2, ...)
+    for (let s = 0; s >= step; s -= 2) {
+      const y = diatonicToY(s, staff, layout);
+      ctx.moveTo(x - halfW, y);
+      ctx.lineTo(x + halfW, y);
+    }
+    // Above F5 (step 10): ledger lines at even steps >= 12 (A5=12, C6=14, ...)
+    for (let s = 12; s <= step; s += 2) {
+      const y = diatonicToY(s, staff, layout);
+      ctx.moveTo(x - halfW, y);
+      ctx.lineTo(x + halfW, y);
+    }
+  } else {
+    // Above A3 (step -2): ledger lines at even steps >= 0 (C4=0, E4=2, ...)
+    for (let s = 0; s <= step; s += 2) {
+      const y = diatonicToY(s, staff, layout);
+      ctx.moveTo(x - halfW, y);
+      ctx.lineTo(x + halfW, y);
+    }
+    // Below G2 (step -10): ledger lines at even steps <= -12 (E2=-12, ...)
+    for (let s = -12; s >= step; s -= 2) {
+      const y = diatonicToY(s, staff, layout);
+      ctx.moveTo(x - halfW, y);
+      ctx.lineTo(x + halfW, y);
+    }
+  }
+
+  ctx.stroke();
+  ctx.restore();
+}
+
+/**
+ * Renders optional sustain pedal markings in the reserved lane beneath the bass staff.
+ * Expects song.pedals items shaped as: { start: beat, end: beat, type: 'sustain' }
+ */
+function drawPedalMarkings(layout, startBeat, endBeat) {
+  const pedals = state.currentSong.pedals;
+  if (!Array.isArray(pedals) || pedals.length === 0) return;
+
+  const y = layout.pedalLaneY;
+  ctx.save();
+  ctx.strokeStyle = '#4c433a';
+  ctx.fillStyle = '#4c433a';
+  ctx.lineWidth = 1.4;
+  ctx.font = 'italic 600 13px "Fraunces", Georgia, serif';
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'left';
+
+  for (const p of pedals) {
+    if (p.end < startBeat || p.start > endBeat) continue;
+    const x1 = Math.max(layout.headerX + layout.headerWidth, layout.playheadX + (p.start - state.beat) * layout.pxPerBeat);
+    const x2 = Math.min(layout.w - 8, layout.playheadX + (p.end - state.beat) * layout.pxPerBeat);
+    if (x2 <= x1 + 6) continue;
+
+    if (p.start >= startBeat - 0.1) {
+      ctx.fillText('Ped.', x1 - 4, y - 2);
+    }
+    ctx.beginPath();
+    ctx.moveTo(x1 + (p.start >= startBeat - 0.1 ? 24 : 0), y + 5);
+    ctx.lineTo(x2, y + 5);
+    if (p.end <= endBeat + 0.1) {
+      ctx.lineTo(x2, y - 3);
+    }
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function renderStaffFrame() {
+  const rect = el.canvas.getBoundingClientRect();
+  const w = rect.width;
+  const h = rect.height;
+  if (w === 0 || h === 0) return;
+
+  ctx.clearRect(0, 0, w, h);
+
+  const layout = getStaffLayout(w, h);
+  const { lineGap, trebleTop, trebleBottom, bassTop, bassBottom, headerX, headerWidth, playheadX, pxPerBeat } = layout;
+
+  const totalBeats = getSongDurationBeats(state.currentSong);
+  const beatsPerBar = state.currentSong.beatsPerMeasure;
+  const visibleBeatsBehind = (playheadX - (headerX + headerWidth)) / pxPerBeat;
+  const visibleBeatsAhead = (w - playheadX) / pxPerBeat;
+  const startBeat = Math.max(0, state.beat - visibleBeatsBehind - 1);
+  const endBeat = Math.min(totalBeats + 1, state.beat + visibleBeatsAhead + 1);
+
+  // Subtle parchment vignette edge
+  const bgGrad = ctx.createLinearGradient(0, 0, 0, h);
+  bgGrad.addColorStop(0, '#fcf8f1');
+  bgGrad.addColorStop(1, '#f3ecdf');
+  ctx.fillStyle = bgGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  // Staff horizontal lines (drawn full width from headerX to right edge)
+  ctx.strokeStyle = 'rgba(42, 35, 29, 0.34)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  for (let i = 0; i < 5; i++) {
+    const ty = trebleTop + i * lineGap;
+    ctx.moveTo(headerX, ty);
+    ctx.lineTo(w - 14, ty);
+    const by = bassTop + i * lineGap;
+    ctx.moveTo(headerX, by);
+    ctx.lineTo(w - 14, by);
+  }
+  ctx.stroke();
+
+  // Subtle beat guide lines & measure barlines (clipped to scrolling music area)
+  const clipLeft = headerX + headerWidth - 4;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(clipLeft, 0, w - clipLeft, h);
+  ctx.clip();
+
+  const firstIntBeat = Math.max(0, Math.floor(startBeat));
+  const lastIntBeat = Math.min(totalBeats, Math.ceil(endBeat));
+  for (let b = firstIntBeat; b <= lastIntBeat; b++) {
+    const x = playheadX + (b - state.beat) * pxPerBeat;
+    const isBar = b % beatsPerBar === 0;
+    if (isBar) {
+      ctx.strokeStyle = 'rgba(42, 35, 29, 0.42)';
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      ctx.moveTo(x, trebleTop);
+      ctx.lineTo(x, bassBottom);
+      ctx.stroke();
+
+      // Bar number above treble staff
+      ctx.fillStyle = 'rgba(76, 67, 58, 0.62)';
+      ctx.font = '600 10px "JetBrains Mono", monospace';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'bottom';
+      ctx.fillText(String(b / beatsPerBar + 1), x + 4, trebleTop - 6);
+    } else {
+      ctx.strokeStyle = 'rgba(42, 35, 29, 0.08)';
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(x, trebleTop);
+      ctx.lineTo(x, trebleBottom);
+      ctx.moveTo(x, bassTop);
+      ctx.lineTo(x, bassBottom);
+      ctx.stroke();
+    }
+  }
+
+  // Golden playhead line across both staves
+  ctx.save();
+  const glowGrad = ctx.createLinearGradient(playheadX - 18, 0, playheadX + 18, 0);
+  glowGrad.addColorStop(0, 'rgba(235, 163, 60, 0)');
+  glowGrad.addColorStop(0.5, 'rgba(235, 163, 60, 0.22)');
+  glowGrad.addColorStop(1, 'rgba(235, 163, 60, 0)');
+  ctx.fillStyle = glowGrad;
+  ctx.fillRect(playheadX - 18, trebleTop - 10, 36, bassBottom - trebleTop + 20);
+
+  ctx.strokeStyle = '#d4901f';
+  ctx.lineWidth = 2.4;
+  ctx.beginPath();
+  ctx.moveTo(playheadX, trebleTop - 10);
+  ctx.lineTo(playheadX, bassBottom + 10);
+  ctx.stroke();
+  ctx.restore();
+
+  // Optional pedal markings lane under bass staff
+  drawPedalMarkings(layout, startBeat, endBeat);
+
+  // Filter visible notes and detect tight seconds within simultaneous chords
+  const visibleNotes = getActiveNotes().filter(
+    (n) => n.time + n.dur >= startBeat - 0.5 && n.time <= endBeat + 0.5
+  );
+
+  // Group by rounded time & staff to offset adjacent seconds cleanly
+  const noteOffsets = new Map();
+  const groups = new Map();
+  for (const n of visibleNotes) {
+    const key = `${Math.round(n.time * 12)}-${n.hand === 'L' ? 'L' : 'R'}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(n);
+  }
+  for (const group of groups.values()) {
+    group.sort((a, b) => a.midi - b.midi);
+    for (let i = 1; i < group.length; i++) {
+      const prevStep = midiToDiatonicInfo(group[i - 1].midi).step;
+      const currStep = midiToDiatonicInfo(group[i].midi).step;
+      if (currStep - prevStep === 1 && !noteOffsets.has(group[i - 1].id)) {
+        noteOffsets.set(group[i].id, lineGap * 0.95);
+      }
+    }
+  }
+
+  // Draw notes
+  const pulse = 0.5 + 0.5 * Math.sin(performance.now() * 0.008);
+  const rx = lineGap * 0.58;
+  const ry = lineGap * 0.44;
+
+  for (const n of visibleNotes) {
+    const status = state.noteStates.get(n.id);
+    const staff = n.hand === 'L' ? 'bass' : 'treble';
+    const info = midiToDiatonicInfo(n.midi);
+    const baseX = playheadX + (n.time - state.beat) * pxPerBeat;
+    const x = baseX + (noteOffsets.get(n.id) || 0);
+    const y = diatonicToY(info.step, staff, layout);
+
+    const isWaiting = state.waitingGroup.some((wItem) => wItem.id === n.id && !state.waitingMatched.has(n.id));
+
+    let color;
+    let alpha = 1;
+    if (status === 'hit') {
+      color = '#c79222';
+      alpha = 0.34;
+    } else if (status === 'missed') {
+      color = '#7e7066';
+      alpha = 0.42;
+    } else {
+      color = n.hand === 'L' ? '#257f7f' : '#d9573f';
+    }
+
+    const isWhole = n.dur >= 3.5;
+    const isHalf = n.dur >= 1.75 && !isWhole;
+    const isEighth = n.dur < 0.75;
+    const isDotted = (n.dur >= 1.3 && n.dur < 1.75) || (n.dur >= 2.75 && n.dur < 3.5);
+    const hasStem = !isWhole;
+    const middleStep = staff === 'treble' ? 6 : -6;
+    const stemUp = info.step < middleStep;
+
+    ctx.save();
+    ctx.globalAlpha = alpha;
+
+    // Waiting note halo
+    if (isWaiting) {
+      ctx.save();
+      ctx.beginPath();
+      ctx.arc(x, y, lineGap * (1.05 + pulse * 0.25), 0, Math.PI * 2);
+      ctx.fillStyle = n.hand === 'L' ? 'rgba(37, 127, 127, 0.18)' : 'rgba(217, 87, 63, 0.18)';
+      ctx.fill();
+      ctx.strokeStyle = n.hand === 'L' ? 'rgba(37, 127, 127, 0.55)' : 'rgba(217, 87, 63, 0.55)';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    // Subtle sustain tail bar behind active/future notes > 0.75 beat so held duration reads effortlessly
+    if (n.dur >= 0.75 && status !== 'hit') {
+      const tailLen = Math.max(0, n.dur * pxPerBeat - rx * 1.3);
+      if (tailLen > 6) {
+        ctx.save();
+        ctx.globalAlpha = alpha * 0.18;
+        ctx.fillStyle = color;
+        roundRect(ctx, x + rx * 0.65, y - ry * 0.45, tailLen, ry * 0.9, 3);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    // Ledger lines if outside staff
+    drawLedgerLines(x, info.step, staff, layout, color);
+
+    // Sharp accidental
+    if (info.sharp) {
+      ctx.fillStyle = color;
+      ctx.font = `700 ${Math.round(lineGap * 1.35)}px Georgia, serif`;
+      ctx.textAlign = 'right';
+      ctx.textBaseline = 'middle';
+      ctx.fillText('♯', x - rx - 3, y + 0.5);
+    }
+
+    // Notehead (tilted classic oval)
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(-0.24);
+    ctx.beginPath();
+    ctx.ellipse(0, 0, rx, ry, 0, 0, Math.PI * 2);
+    if (isWhole || isHalf) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 2.2;
+      ctx.stroke();
+    } else {
+      ctx.fillStyle = color;
+      ctx.fill();
+    }
+    ctx.restore();
+
+    // Augmentation dot
+    if (isDotted) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x + rx + 5, y - (info.step % 2 === 0 ? lineGap * 0.25 : 0), 2.1, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Stem & eighth-note flag
+    if (hasStem) {
+      const stemLen = lineGap * 3.1;
+      const sx = stemUp ? x + rx - 1.1 : x - rx + 1.1;
+      const syStart = y;
+      const syEnd = stemUp ? y - stemLen : y + stemLen;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.9;
+      ctx.beginPath();
+      ctx.moveTo(sx, syStart);
+      ctx.lineTo(sx, syEnd);
+      ctx.stroke();
+
+      if (isEighth) {
+        ctx.beginPath();
+        if (stemUp) {
+          ctx.moveTo(sx, syEnd);
+          ctx.bezierCurveTo(sx + lineGap * 0.85, syEnd + lineGap * 0.5, sx + lineGap * 0.75, syEnd + lineGap * 1.4, sx + lineGap * 0.25, syEnd + lineGap * 1.8);
+        } else {
+          ctx.moveTo(sx, syEnd);
+          ctx.bezierCurveTo(sx + lineGap * 0.85, syEnd - lineGap * 0.5, sx + lineGap * 0.75, syEnd - lineGap * 1.4, sx + lineGap * 0.25, syEnd - lineGap * 1.8);
+        }
+        ctx.stroke();
+      }
+    }
+
+    // Optional note-name label with soft parchment halo for crisp legibility over lines/playhead
+    if (state.showLabels && status !== 'hit') {
+      ctx.font = '700 9.5px "JetBrains Mono", monospace';
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      const labelOffset = stemUp ? ry + 11 : -ry - 10;
+      const ly = y + labelOffset;
+      const labelW = ctx.measureText(info.name).width + 6;
+      ctx.fillStyle = 'rgba(250, 245, 236, 0.9)';
+      roundRect(ctx, x - labelW / 2, ly - 6, labelW, 12, 3);
+      ctx.fill();
+      ctx.fillStyle = color;
+      ctx.fillText(info.name, x, ly);
+    }
+
+    ctx.restore();
+  }
+
+  ctx.restore(); // end scrolling clip
+
+  // Fixed left clef header backing so scrolling notes disappear cleanly behind clefs
+  ctx.fillStyle = '#faf5ec';
+  ctx.fillRect(0, 0, headerX + headerWidth - 4, h);
+  // Soft fade edge behind clefs
+  const edgeFade = ctx.createLinearGradient(headerX + headerWidth - 4, 0, headerX + headerWidth + 12, 0);
+  edgeFade.addColorStop(0, 'rgba(250, 245, 236, 0.92)');
+  edgeFade.addColorStop(1, 'rgba(250, 245, 236, 0)');
+  ctx.fillStyle = edgeFade;
+  ctx.fillRect(headerX + headerWidth - 4, 0, 16, h);
+
+  // Re-draw staff lines over the header area cleanly
+  ctx.strokeStyle = 'rgba(42, 35, 29, 0.34)';
+  ctx.lineWidth = 1.1;
+  ctx.beginPath();
+  for (let i = 0; i < 5; i++) {
+    const ty = trebleTop + i * lineGap;
+    ctx.moveTo(headerX, ty);
+    ctx.lineTo(headerX + headerWidth + 2, ty);
+    const by = bassTop + i * lineGap;
+    ctx.moveTo(headerX, by);
+    ctx.lineTo(headerX + headerWidth + 2, by);
+  }
+  ctx.stroke();
+
+  // Connecting left barline + grand brace
+  ctx.strokeStyle = '#2d2620';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(headerX, trebleTop);
+  ctx.lineTo(headerX, bassBottom);
+  ctx.stroke();
+  drawGrandBrace(headerX - 2, trebleTop, bassBottom);
+
+  // Clefs & Time Signature
+  drawTrebleClef(headerX + 26, layout);
+  drawBassClef(headerX + 24, layout);
+  drawTimeSignature(headerX + 66, layout, beatsPerBar);
+
+  // Hit particles
+  updateAndDrawParticles(0.05);
+}
+
+function updateAndDrawParticles(gravity) {
   for (let i = state.particles.length - 1; i >= 0; i--) {
     const p = state.particles[i];
     p.x += p.vx;
     p.y += p.vy;
-    p.vy += 0.14;
+    p.vy += gravity;
     p.life -= 0.032;
     if (p.life <= 0) {
       state.particles.splice(i, 1);
@@ -1104,6 +1768,10 @@ el.modeBtns.forEach((btn) => {
   btn.addEventListener('click', () => setMode(btn.dataset.mode));
 });
 
+el.viewToggleBtns.forEach((btn) => {
+  btn.addEventListener('click', () => setVisualMode(btn.dataset.viewMode));
+});
+
 el.btnPlay.addEventListener('click', togglePlayback);
 el.btnRestart.addEventListener('click', () => {
   resetSongState();
@@ -1137,6 +1805,10 @@ el.btnLabels.addEventListener('click', () => {
   state.showLabels = !state.showLabels;
   el.btnLabels.classList.toggle('active', state.showLabels);
   el.piano.setLabelsVisible(state.showLabels);
+});
+
+el.btnKeyboard.addEventListener('click', () => {
+  setKeyboardVisible(!state.showKeyboard);
 });
 
 el.btnErrSound.addEventListener('click', () => {
@@ -1234,6 +1906,8 @@ if ('serviceWorker' in navigator) {
 
 // ---------- INIT ----------
 el.piano.setPcLabels(MIDI_TO_PC_LABEL);
+setVisualMode(state.visualMode);
+setKeyboardVisible(state.showKeyboard);
 renderMap();
 loadSong(SONGS[0], false);
 requestAnimationFrame(tick);

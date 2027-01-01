@@ -199,10 +199,14 @@
         </div>
       </div>
 
-      <!-- Main Stage: Falling Notes Highway + Piano Web Component -->
+      <!-- Main Stage: Falling Notes Highway / Sheet Music Staff + Piano Web Component -->
       <div class="stage-frame">
-        <div class="highway-wrap">
+        <div class="highway-wrap" id="stage-wrap">
           <canvas id="highway-canvas"></canvas>
+          <div class="view-toggle" id="view-toggle" role="group" aria-label="Notation view mode">
+            <button class="view-toggle-btn active" data-view-mode="highway" type="button" title="Falling notes highway">Highway</button>
+            <button class="view-toggle-btn" data-view-mode="staff" type="button" title="Grand staff sheet music">Staff</button>
+          </div>
           <div id="judgment-badge" class="judgment-badge" aria-live="polite"></div>
           <div id="target-prompt" class="target-prompt">
             <span>Press Play or hit any highlighted key</span>
@@ -247,6 +251,7 @@
           <button id="btn-metronome" class="chip-btn active" type="button">Metronome</button>
           <button id="btn-backing" class="chip-btn active" type="button">Chords</button>
           <button id="btn-labels" class="chip-btn active" type="button">Note Labels</button>
+          <button id="btn-keyboard" class="chip-btn active" type="button" title="Show or hide the on-screen piano keyboard">Keyboard</button>
           <button id="btn-err-sound" class="chip-btn active" type="button" title="Play a soft bump when you hit a wrong key">Error Cue</button>
         </div>
       </div>

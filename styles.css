@@ -798,6 +798,20 @@ html, body {
   height: 310px;
   width: 100%;
   background: linear-gradient(180deg, #161310 0%, #211c18 100%);
+  transition: background 0.25s ease;
+}
+
+.stage-frame.keyboard-hidden .highway-wrap {
+  height: 410px;
+}
+
+.stage-frame.keyboard-hidden .fallboard,
+.stage-frame.keyboard-hidden kq-piano-keyboard {
+  display: none;
+}
+
+.highway-wrap.staff-mode {
+  background: linear-gradient(180deg, #fbf7ef 0%, #f5efe3 100%);
 }
 
 #highway-canvas {
@@ -805,6 +819,78 @@ html, body {
   width: 100%;
   height: 100%;
 }
+
+.view-toggle {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  display: inline-flex;
+  padding: 3px;
+  border-radius: 9px;
+  background: rgba(20, 17, 14, 0.72);
+  border: 1px solid rgba(255, 245, 225, 0.16);
+  backdrop-filter: blur(6px);
+  z-index: 3;
+}
+
+.view-toggle-btn {
+  border: none;
+  background: transparent;
+  color: rgba(246, 239, 228, 0.72);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 600;
+  padding: 4px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background 0.15s ease, color 0.15s ease;
+}
+
+.view-toggle-btn:hover {
+  color: #fffdf9;
+}
+
+.view-toggle-btn.active {
+  background: #f6c453;
+  color: #1f1b18;
+}
+
+.highway-wrap.staff-mode .view-toggle {
+  background: rgba(31, 27, 24, 0.08);
+  border-color: rgba(31, 27, 24, 0.16);
+}
+
+.highway-wrap.staff-mode .view-toggle-btn {
+  color: #5c534a;
+}
+
+.highway-wrap.staff-mode .view-toggle-btn:hover {
+  color: #1f1b18;
+}
+
+.highway-wrap.staff-mode .view-toggle-btn.active {
+  background: #1f1b18;
+  color: #fffdf9;
+}
+
+.highway-wrap.staff-mode .hand-legend {
+  color: #4d453d;
+}
+
+.highway-wrap.staff-mode .target-prompt {
+  background: rgba(31, 27, 24, 0.88);
+  border-color: rgba(31, 27, 24, 0.2);
+  color: #fffdf9;
+}
+
+.highway-wrap.staff-mode .judgment-badge {
+  text-shadow: 0 2px 10px rgba(255, 250, 240, 0.85);
+}
+
+.highway-wrap.staff-mode .judgment-badge.perfect { color: #b87c09; }
+.highway-wrap.staff-mode .judgment-badge.great { color: #1f7a4f; }
+.highway-wrap.staff-mode .judgment-badge.good { color: #1f6f6f; }
+.highway-wrap.staff-mode .judgment-badge.miss { color: #c43c26; }
 
 .judgment-badge {
   position: absolute;
