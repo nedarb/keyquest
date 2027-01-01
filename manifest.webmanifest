@@ -1,0 +1,26 @@
+{
+  "name": "KeyQuest — Learn Piano & Level Up",
+  "short_name": "KeyQuest",
+  "description": "Interactive piano game that listens to your real piano via microphone or MIDI and guides you through fun progressive levels.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#f6f1e9",
+  "theme_color": "#1f1b18",
+  "categories": ["education", "music", "games"],
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

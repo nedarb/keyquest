@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <title>KeyQuest — Play, Listen & Level Up on Piano</title>
+  <meta name="description" content="Interactive piano game that listens to your real piano via microphone or MIDI, checks every note in real time, and guides you through fun progressive levels." />
+
+  <!-- PWA / Home Screen Installable (iPhone, iPad, Android & Desktop) -->
+  <link rel="manifest" href="manifest.webmanifest" />
+  <meta name="theme-color" content="#1f1b18" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="KeyQuest" />
+  <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
+  <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%231f1b18'/%3E%3Crect x='4' y='5' width='7' height='22' rx='1.5' fill='%23fffdf9'/%3E%3Crect x='12.5' y='5' width='7' height='22' rx='1.5' fill='%23fffdf9'/%3E%3Crect x='21' y='5' width='7' height='22' rx='1.5' fill='%23fffdf9'/%3E%3Crect x='9.5' y='5' width='5' height='13' rx='1' fill='%231f1b18'/%3E%3Crect x='18' y='5' width='5' height='13' rx='1' fill='%231f1b18'/%3E%3C/svg%3E" />
+
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,700&family=JetBrains+Mono:wght@500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Studio Header -->
+    <header class="topbar">
+      <div class="brand" id="brand-home" role="button" tabindex="0" aria-label="Go to level map">
+        <span class="brand-mark" aria-hidden="true">
+          <span class="bm-white"></span><span class="bm-black"></span><span class="bm-white"></span><span class="bm-black"></span><span class="bm-white"></span>
+        </span>
+        <span class="brand-name">KeyQuest</span>
+      </div>
+
+      <nav class="nav-tabs" aria-label="Primary">
+        <button id="tab-map" class="nav-tab active" type="button">Levels</button>
+        <button id="tab-studio" class="nav-tab" type="button">Practice Studio</button>
+      </nav>
+
+      <div class="topbar-right">
+        <div class="stat-pill" title="Player rank and XP">
+          <span class="stat-dot xp-dot"></span>
+          <span id="hud-rank">Novice</span>
+          <span class="stat-mono" id="hud-xp">0 XP</span>
+        </div>
+        <div class="stat-pill" title="Stars earned">
+          <span class="stat-flame" aria-hidden="true">★</span>
+          <span class="stat-mono" id="hud-stars">0/18</span>
+        </div>
+
+        <button id="btn-mic" class="input-btn" type="button" title="Listen to your acoustic or digital piano via microphone">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/><line x1="12" x2="12" y1="19" y2="22"/></svg>
+          <span id="btn-mic-label">Mic Off</span>
+        </button>
+
+        <button id="btn-midi" class="input-btn" type="button" title="Connect a USB or Bluetooth MIDI piano">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="20" height="14" x="2" y="5" rx="2"/><path d="M6 5v8"/><path d="M10 5v8"/><path d="M14 5v8"/><path d="M18 5v8"/></svg>
+          <span id="btn-midi-label">MIDI</span>
+        </button>
+
+        <label class="input-btn file-btn" for="midi-file-input" title="Import any .mid file to practice">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+          <span class="hide-xs">Import .mid</span>
+          <input id="midi-file-input" type="file" accept=".mid,.midi" hidden />
+        </label>
+      </div>
+    </header>
+
+    <!-- Live Mic Tuner Strip (shows when Mic is enabled) -->
+    <div id="mic-strip" class="mic-strip hidden" role="status" aria-live="polite">
+      <div class="mic-strip-left">
+        <span class="mic-live-dot"></span>
+        <span class="mic-strip-label">Listening</span>
+        <div class="mic-meter" aria-hidden="true"><div id="mic-meter-fill" class="mic-meter-fill"></div></div>
+      </div>
+      <div class="mic-readout">
+        <span>Heard:</span>
+        <strong id="mic-note">--</strong>
+        <span id="mic-cents" class="stat-mono">0¢</span>
+      </div>
+      <div class="mic-sens">
+        <label for="mic-sens-slider">Sensitivity</label>
+        <input id="mic-sens-slider" type="range" min="0" max="1" step="0.05" value="0.65" />
+      </div>
+    </div>
+
+    <!-- VIEW 1: LEVEL JOURNEY MAP -->
+    <main id="view-map" class="view-map">
+      <section class="hero">
+        <div class="hero-copy">
+          <h1>Learn piano like a game, on your real keys.</h1>
+          <p class="hero-sub">
+            KeyQuest listens through your microphone, MIDI keyboard, or touch keys, checks every note in real time, and moves the song forward with you—starting on white keys only.
+          </p>
+          <div class="hero-actions">
+            <button id="btn-hero-play" class="btn-primary" type="button">Start Level 1</button>
+            <button id="btn-hero-mic" class="btn-secondary" type="button">Enable Real Piano Mic</button>
+          </div>
+        </div>
+        <div class="hero-summary">
+          <div class="summary-row">
+            <span class="summary-label">Progress</span>
+            <span class="summary-value" id="map-progress-text">0 of 6 levels cleared</span>
+          </div>
+          <div class="progress-track">
+            <div class="progress-fill" id="map-progress-bar" style="width: 0%"></div>
+          </div>
+          <div class="summary-meta">
+            <div><strong id="map-best-acc">—</strong><span>Best Accuracy</span></div>
+            <div><strong id="map-streak">1 day</strong><span>Session Streak</span></div>
+            <div><strong id="map-input-mode">Keys</strong><span>Active Input</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="levels-section" aria-label="Song Levels">
+        <div class="section-head">
+          <h2>Song Library <span id="library-count" class="count-pill">18 songs</span></h2>
+          <span class="section-hint">Filter by level or competency, or drop any .mid file to auto-detect its level.</span>
+        </div>
+
+        <div class="library-controls">
+          <div class="filter-row" id="level-filters" role="group" aria-label="Filter by level">
+            <button class="chip-btn active" data-level="all" type="button">All Levels</button>
+            <button class="chip-btn" data-level="1" type="button">Lvl 1</button>
+            <button class="chip-btn" data-level="2" type="button">Lvl 2</button>
+            <button class="chip-btn" data-level="3" type="button">Lvl 3</button>
+            <button class="chip-btn" data-level="4" type="button">Lvl 4</button>
+            <button class="chip-btn" data-level="5" type="button">Lvl 5</button>
+            <button class="chip-btn" data-level="6" type="button">Lvl 6</button>
+          </div>
+          <div class="filter-row" id="competency-filters" role="group" aria-label="Filter by competency">
+            <button class="chip-btn active" data-comp="all" type="button">All Skills</button>
+            <button class="chip-btn" data-comp="white-keys" type="button">White Keys</button>
+            <button class="chip-btn" data-comp="two-hands" type="button">Two Hands</button>
+            <button class="chip-btn" data-comp="chords" type="button">Chords</button>
+            <button class="chip-btn" data-comp="black-keys" type="button">Black Keys</button>
+            <button class="chip-btn" data-comp="uploaded" type="button">Uploaded</button>
+          </div>
+        </div>
+
+        <label id="drop-zone" class="drop-zone" for="midi-file-input">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+          <span><strong>Upload a MIDI file (.mid)</strong> — or drag &amp; drop it here to auto-detect its level, score, and competencies.</span>
+        </label>
+
+        <div id="levels-grid" class="levels-grid">
+          <!-- <kq-level-card> elements rendered by app.js -->
+        </div>
+      </section>
+    </main>
+
+    <!-- VIEW 2: PRACTICE STUDIO -->
+    <main id="view-studio" class="view-studio hidden">
+      <div class="studio-header">
+        <div class="studio-song-info">
+          <button id="btn-back-map" class="icon-btn" type="button" title="Back to Levels" aria-label="Back to Levels">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="m15 18-6-6 6-6"/></svg>
+          </button>
+          <div>
+            <div class="studio-badge" id="studio-badge">Level 1 · First Spark</div>
+            <h2 class="studio-title" id="studio-title">Ode to Joy</h2>
+          </div>
+        </div>
+
+        <div class="mode-switch" role="group" aria-label="Practice mode">
+          <button class="mode-btn active" data-mode="wait" type="button" title="Waits until you play the right note(s)">Wait Mode</button>
+          <button class="mode-btn" data-mode="flow" type="button" title="Rhythm game scrolling continuously with beat">Flow Mode</button>
+          <button class="mode-btn" data-mode="demo" type="button" title="Watch and listen to the song played automatically">Listen</button>
+        </div>
+
+        <div class="live-metrics">
+          <div class="metric">
+            <span class="metric-label">Score</span>
+            <span class="metric-value" id="metric-score">0</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Combo</span>
+            <span class="metric-value combo-val" id="metric-combo">0×</span>
+          </div>
+          <div class="metric">
+            <span class="metric-label">Accuracy</span>
+            <span class="metric-value" id="metric-acc">100%</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Progress / Measure Scrubber -->
+      <div class="scrubber-bar">
+        <span class="scrubber-measure" id="measure-readout">Bar 1 / 8</span>
+        <div class="scrubber-track" id="scrubber-track" role="slider" aria-label="Song progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" tabindex="0">
+          <div class="scrubber-loop" id="scrubber-loop"></div>
+          <div class="scrubber-fill" id="scrubber-fill"></div>
+          <div class="scrubber-thumb" id="scrubber-thumb"></div>
+        </div>
+        <div class="loop-controls">
+          <button id="btn-loop-toggle" class="chip-btn" type="button" title="Loop the current 2-bar phrase">Loop Phrase</button>
+        </div>
+      </div>
+
+      <!-- Main Stage: Falling Notes Highway + Piano Web Component -->
+      <div class="stage-frame">
+        <div class="highway-wrap">
+          <canvas id="highway-canvas"></canvas>
+          <div id="judgment-badge" class="judgment-badge" aria-live="polite"></div>
+          <div id="target-prompt" class="target-prompt">
+            <span>Press Play or hit any highlighted key</span>
+          </div>
+          <div class="hand-legend">
+            <span class="legend-item"><i class="swatch rh"></i>Right Hand</span>
+            <span class="legend-item"><i class="swatch lh"></i>Left Hand</span>
+          </div>
+        </div>
+
+        <div class="fallboard" aria-hidden="true"></div>
+
+        <!-- Custom Element: Multi-touch Piano Keyboard -->
+        <kq-piano-keyboard id="piano-keyboard" start="48" end="72"></kq-piano-keyboard>
+      </div>
+
+      <!-- Practice Controls Dock -->
+      <div class="controls-dock">
+        <div class="transport-group">
+          <button id="btn-restart" class="transport-btn" type="button" title="Restart song (R)" aria-label="Restart song">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+          </button>
+          <button id="btn-play" class="transport-btn primary-play" type="button" title="Play / Pause (Space)">
+            <svg id="play-icon" width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><polygon points="6 4 20 12 6 20 6 4"/></svg>
+            <span id="play-label">Play</span>
+          </button>
+        </div>
+
+        <div class="tempo-group">
+          <label for="tempo-slider">Tempo</label>
+          <input id="tempo-slider" type="range" min="40" max="125" step="5" value="100" />
+          <span class="stat-mono" id="tempo-readout">100% · 100 BPM</span>
+        </div>
+
+        <div class="hand-group" role="group" aria-label="Hand filter">
+          <button class="chip-btn active" data-hand="both" type="button">Both</button>
+          <button class="chip-btn" data-hand="R" type="button">Right</button>
+          <button class="chip-btn" data-hand="L" type="button">Left</button>
+        </div>
+
+        <div class="toggle-group">
+          <button id="btn-metronome" class="chip-btn active" type="button">Metronome</button>
+          <button id="btn-backing" class="chip-btn active" type="button">Chords</button>
+          <button id="btn-labels" class="chip-btn active" type="button">Note Labels</button>
+          <button id="btn-err-sound" class="chip-btn active" type="button" title="Play a soft bump when you hit a wrong key">Error Cue</button>
+        </div>
+      </div>
+
+      <!-- Custom Element: Adaptive Coach Strip -->
+      <kq-coach-strip id="coach-strip"></kq-coach-strip>
+    </main>
+
+    <!-- Custom Element: Level Complete Modal -->
+    <kq-results-modal id="results-modal"></kq-results-modal>
+
+    <!-- Toast Notification -->
+    <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
