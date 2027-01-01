@@ -12,6 +12,10 @@ export class AudioEngine {
   constructor({ onNoteOn, onNoteOff, onPitchReadout, onMidiStatus }) {
     this.ctx = null;
     this.masterGain = null;
+    this.dryGain = null;
+    this.wetGain = null;
+    this.convolver = null;
+    this.noiseBuffer = null;
     this.activeVoices = new Map();
 
     // Callbacks
@@ -40,18 +44,77 @@ export class AudioEngine {
     this.midiConnectedNames = [];
   }
 
+  createNoiseBuffer(ctx, durationSec = 0.08) {
+    const length = Math.floor(ctx.sampleRate * durationSec);
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
+
+  createPianoReverbImpulse(ctx, durationSec = 1.45) {
+    const length = Math.floor(ctx.sampleRate * durationSec);
+    const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = impulse.getChannelData(ch);
+      let lp = 0;
+      for (let i = 0; i < length; i++) {
+        const t = i / length;
+        // Fast early decay + warm lingering tail
+        const env = Math.pow(1 - t, 2.8) * (1 - Math.exp(-i / (ctx.sampleRate * 0.008)));
+        const raw = (Math.random() * 2 - 1) * env;
+        // Gentle lowpass smoothing for wooden room character
+        lp = lp * 0.62 + raw * 0.38;
+        data[i] = lp;
+      }
+    }
+    return impulse;
+  }
+
   ensureContext() {
     if (!this.ctx) {
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       this.ctx = new AudioCtx();
+
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.72;
+      this.masterGain.gain.value = 0.78;
+
+      // Subtle soundboard body warmth & silky top-end rolloff
+      const bodyEq = this.ctx.createBiquadFilter();
+      bodyEq.type = 'peaking';
+      bodyEq.frequency.value = 220;
+      bodyEq.Q.value = 0.85;
+      bodyEq.gain.value = 2.2;
+
+      const airShelf = this.ctx.createBiquadFilter();
+      airShelf.type = 'highshelf';
+      airShelf.frequency.value = 5200;
+      airShelf.gain.value = -3.0;
+
       // Gentle compressor for clean chords
       const comp = this.ctx.createDynamicsCompressor();
-      comp.threshold.value = -16;
-      comp.knee.value = 18;
-      comp.ratio.value = 4;
-      this.masterGain.connect(comp);
+      comp.threshold.value = -14;
+      comp.knee.value = 20;
+      comp.ratio.value = 3.2;
+
+      // Dry + procedural wooden room / soundboard reverb
+      this.dryGain = this.ctx.createGain();
+      this.dryGain.gain.value = 0.86;
+      this.wetGain = this.ctx.createGain();
+      this.wetGain.gain.value = 0.17;
+      this.convolver = this.ctx.createConvolver();
+      this.convolver.buffer = this.createPianoReverbImpulse(this.ctx, 1.45);
+      this.noiseBuffer = this.createNoiseBuffer(this.ctx, 0.08);
+
+      this.masterGain.connect(bodyEq);
+      bodyEq.connect(airShelf);
+      airShelf.connect(this.dryGain);
+      airShelf.connect(this.convolver);
+      this.convolver.connect(this.wetGain);
+      this.dryGain.connect(comp);
+      this.wetGain.connect(comp);
       comp.connect(this.ctx.destination);
     }
     if (this.ctx.state === 'suspended') {
@@ -61,76 +124,140 @@ export class AudioEngine {
   }
 
   /**
-   * Warm piano tone synthesizer: fundamental triangle + soft sine/overtone + subtle hammer thump
+   * Acoustic-inspired piano synthesizer (pure Web Audio, offline-ready):
+   * - Inharmonic string partials with unison detune shimmer
+   * - Faster decay on higher harmonics (real felt-hammer string physics)
+   * - Velocity-sensitive filter envelope & soft felt hammer noise transient
+   * - Pitch-dependent sustain length & warm wooden room resonance
    */
   playNote(midi, velocity = 0.8, autoStopSec = null, isBacking = false) {
     const ctx = this.ensureContext();
     const now = ctx.currentTime;
     const freq = midiToFreq(midi);
+    const vel = Math.max(0.2, Math.min(1, velocity));
 
     // Avoid stacking identical manual notes
     if (!isBacking && this.activeVoices.has(midi)) {
       this.stopNote(midi);
     }
 
-    const gain = ctx.createGain();
+    // Bass strings ring longer than treble strings
+    const pitchNorm = Math.max(0, Math.min(1, (midi - 36) / 48)); // 0=C2, 1=C6
+    const naturalDecay = isBacking ? 1.6 : (3.3 - pitchNorm * 1.55);
+    const totalDur = autoStopSec !== null ? Math.min(naturalDecay + 0.4, autoStopSec + 0.35) : naturalDecay;
+
+    const voiceGain = ctx.createGain();
+    voiceGain.gain.setValueAtTime(1, now);
+
+    // Dynamic velocity-sensitive lowpass filter (brighter attack, warm sustain)
     const filter = ctx.createBiquadFilter();
     filter.type = 'lowpass';
-    filter.frequency.setValueAtTime(isBacking ? 900 : Math.min(4800, freq * 6.5), now);
-    filter.frequency.exponentialRampToValueAtTime(Math.max(400, freq * 2.1), now + 1.1);
+    filter.Q.value = 0.6;
+    const attackCutoff = isBacking
+      ? Math.min(1600, freq * 3.8)
+      : Math.min(7200, freq * (5.2 + vel * 4.8));
+    const sustainCutoff = isBacking
+      ? Math.max(360, freq * 1.8)
+      : Math.max(420, freq * (1.9 + vel * 0.9));
+    filter.frequency.setValueAtTime(attackCutoff, now);
+    filter.frequency.exponentialRampToValueAtTime(sustainCutoff, now + 0.42 + (1 - pitchNorm) * 0.45);
 
-    const osc1 = ctx.createOscillator();
-    osc1.type = 'triangle';
-    osc1.frequency.setValueAtTime(freq, now);
+    const oscs = [];
+    const gainNodes = [];
 
-    const osc2 = ctx.createOscillator();
-    osc2.type = 'sine';
-    osc2.frequency.setValueAtTime(freq * 2, now);
-    const osc2Gain = ctx.createGain();
-    osc2Gain.gain.value = isBacking ? 0.08 : 0.16;
+    // Slight piano string stiffness inharmonicity coefficient (stronger on bass notes)
+    const B = 0.00018 + (1 - pitchNorm) * 0.00028;
 
-    const osc3 = ctx.createOscillator();
-    osc3.type = 'sine';
-    osc3.frequency.setValueAtTime(freq * 3, now);
-    const osc3Gain = ctx.createGain();
-    osc3Gain.gain.value = isBacking ? 0.02 : 0.05;
+    // Harmonic recipe: [partialNumber, relativeAmp, decayFactor, detuneCents]
+    const partials = isBacking
+      ? [
+          [1, 0.72, 1.0, 0],
+          [1, 0.22, 0.95, 1.3],
+          [2, 0.26, 0.68, 0],
+          [3, 0.09, 0.42, 0],
+        ]
+      : [
+          [1, 0.64, 1.0, 0],
+          [1, 0.26, 0.96, 1.4],   // slightly sharp unison string
+          [1, 0.24, 0.96, -1.3],  // slightly flat unison string
+          [2, 0.30 * (0.7 + vel * 0.4), 0.68, 0.4],
+          [3, 0.14 * (0.6 + vel * 0.5), 0.46, -0.3],
+          [4, 0.07 * vel, 0.32, 0.2],
+          [5, 0.032 * vel, 0.22, 0],
+          [6, 0.016 * vel, 0.16, 0],
+        ];
 
-    const peak = (isBacking ? 0.11 : 0.34) * Math.max(0.25, Math.min(1, velocity));
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.linearRampToValueAtTime(peak, now + 0.014);
-    gain.gain.exponentialRampToValueAtTime(peak * 0.42, now + 0.35);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + (autoStopSec ? autoStopSec + 0.25 : 2.6));
+    const peakScale = isBacking ? 0.11 : 0.30 * (0.55 + vel * 0.55);
 
-    osc1.connect(filter);
-    osc2.connect(osc2Gain);
-    osc2Gain.connect(filter);
-    osc3.connect(osc3Gain);
-    osc3Gain.connect(filter);
-    filter.connect(gain);
-    gain.connect(this.masterGain);
+    for (const [n, amp, decayFactor, detune] of partials) {
+      const osc = ctx.createOscillator();
+      // Subtle triangle warmth only on primary fundamental; pure sines on upper partials
+      osc.type = n === 1 && detune === 0 ? 'triangle' : 'sine';
+      const inharmonicFreq = freq * n * Math.sqrt(1 + B * n * n);
+      if (inharmonicFreq >= ctx.sampleRate * 0.44) continue;
 
-    osc1.start(now);
-    osc2.start(now);
-    osc3.start(now);
+      osc.frequency.setValueAtTime(inharmonicFreq, now);
+      if (detune) osc.detune.setValueAtTime(detune, now);
 
-    const stopAll = (delay = 0.08) => {
+      const g = ctx.createGain();
+      const partialPeak = peakScale * amp;
+      const partialDecay = Math.max(0.18, totalDur * decayFactor);
+      const attackSec = n === 1 ? 0.006 : 0.004;
+
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(partialPeak, now + attackSec);
+      g.gain.exponentialRampToValueAtTime(Math.max(0.0001, partialPeak * 0.38), now + Math.min(0.28, partialDecay * 0.25));
+      g.gain.exponentialRampToValueAtTime(0.0001, now + partialDecay);
+
+      osc.connect(g);
+      g.connect(filter);
+      osc.start(now);
+      osc.stop(now + (autoStopSec !== null ? Math.min(partialDecay, autoStopSec + 0.35) : partialDecay) + 0.04);
+
+      oscs.push(osc);
+      gainNodes.push(g);
+    }
+
+    // Soft felt hammer strike transient (subtle woody click on key attack)
+    if (!isBacking && this.noiseBuffer) {
+      const hammer = ctx.createBufferSource();
+      hammer.buffer = this.noiseBuffer;
+
+      const hammerFilter = ctx.createBiquadFilter();
+      hammerFilter.type = 'bandpass';
+      hammerFilter.frequency.setValueAtTime(Math.min(2800, 520 + freq * 2.1), now);
+      hammerFilter.Q.value = 1.4;
+
+      const hammerGain = ctx.createGain();
+      const hPeak = 0.065 * vel;
+      hammerGain.gain.setValueAtTime(0.0001, now);
+      hammerGain.gain.linearRampToValueAtTime(hPeak, now + 0.002);
+      hammerGain.gain.exponentialRampToValueAtTime(0.0001, now + 0.028);
+
+      hammer.connect(hammerFilter);
+      hammerFilter.connect(hammerGain);
+      hammerGain.connect(voiceGain);
+      hammer.start(now);
+      hammer.stop(now + 0.04);
+      oscs.push(hammer);
+    }
+
+    filter.connect(voiceGain);
+    voiceGain.connect(this.masterGain);
+
+    const stopAll = (delay = 0.14) => {
       try {
         const t = ctx.currentTime;
-        gain.gain.cancelScheduledValues(t);
-        gain.gain.setValueAtTime(Math.max(0.0001, gain.gain.value), t);
-        gain.gain.exponentialRampToValueAtTime(0.0001, t + delay);
-        osc1.stop(t + delay + 0.02);
-        osc2.stop(t + delay + 0.02);
-        osc3.stop(t + delay + 0.02);
+        voiceGain.gain.cancelScheduledValues(t);
+        voiceGain.gain.setValueAtTime(Math.max(0.0001, voiceGain.gain.value), t);
+        voiceGain.gain.exponentialRampToValueAtTime(0.0001, t + delay);
+        for (const o of oscs) {
+          try { o.stop(t + delay + 0.03); } catch (_) {}
+        }
       } catch (_) {}
     };
 
-    if (autoStopSec !== null) {
-      const stopAt = now + autoStopSec + 0.28;
-      osc1.stop(stopAt);
-      osc2.stop(stopAt);
-      osc3.stop(stopAt);
-    } else {
+    if (autoStopSec === null) {
       this.activeVoices.set(midi, { stopAll });
     }
   }
@@ -138,7 +265,7 @@ export class AudioEngine {
   stopNote(midi) {
     const voice = this.activeVoices.get(midi);
     if (voice) {
-      voice.stopAll(0.14);
+      voice.stopAll(0.16);
       this.activeVoices.delete(midi);
     }
   }
