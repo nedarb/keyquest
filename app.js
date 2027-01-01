@@ -256,6 +256,117 @@ function measureCanvasAndKeys() {
   }
 }
 
+let isApplyingRoute = false;
+
+function buildCurrentHash() {
+  if (state.view === 'studio' && state.currentSong) {
+    const params = new URLSearchParams();
+    if (state.visualMode !== 'highway') params.set('view', state.visualMode);
+    if (state.mode !== 'wait') params.set('mode', state.mode);
+    if (state.handFilter !== 'both') params.set('hand', state.handFilter);
+    if (!state.showKeyboard) params.set('kb', '0');
+    if (state.tempoPct !== 100) params.set('tempo', String(state.tempoPct));
+    const qs = params.toString();
+    return `#/play/${encodeURIComponent(state.currentSong.id)}${qs ? `?${qs}` : ''}`;
+  }
+  const params = new URLSearchParams();
+  if (state.filterLevel !== 'all') params.set('level', String(state.filterLevel));
+  if (state.filterComp !== 'all') params.set('comp', state.filterComp);
+  const qs = params.toString();
+  return `#/levels${qs ? `?${qs}` : ''}`;
+}
+
+function syncUrl({ replace = false } = {}) {
+  if (isApplyingRoute) return;
+  const target = buildCurrentHash();
+  if (window.location.hash === target) return;
+  if (replace) {
+    window.history.replaceState(null, '', target);
+  } else {
+    window.history.pushState(null, '', target);
+  }
+}
+
+function syncFilterChipUI() {
+  if (el.levelFilters) {
+    el.levelFilters.querySelectorAll('[data-level]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.level === String(state.filterLevel));
+    });
+  }
+  if (el.competencyFilters) {
+    el.competencyFilters.querySelectorAll('[data-comp]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.comp === state.filterComp);
+    });
+  }
+}
+
+function applyRouteFromHash() {
+  const raw = window.location.hash || '#/levels';
+  const withoutHash = raw.startsWith('#') ? raw.slice(1) : raw;
+  const [pathPart, queryPart = ''] = withoutHash.split('?');
+  const path = pathPart || '/levels';
+  const params = new URLSearchParams(queryPart);
+
+  isApplyingRoute = true;
+  try {
+    const playMatch = path.match(/^\/play\/([^/]+)$/);
+    if (playMatch) {
+      const songId = decodeURIComponent(playMatch[1]);
+      const song = state.songs.find((s) => s.id === songId);
+      if (!song) {
+        showToast('Song not found — returning to Levels.');
+        state.filterLevel = 'all';
+        state.filterComp = 'all';
+        syncFilterChipUI();
+        showView('map');
+        isApplyingRoute = false;
+        syncUrl({ replace: true });
+        return;
+      }
+
+      const viewParam = params.get('view');
+      if (viewParam === 'staff' || viewParam === 'highway') {
+        setVisualMode(viewParam);
+      }
+      const kbParam = params.get('kb');
+      if (kbParam === '0' || kbParam === 'false') {
+        setKeyboardVisible(false);
+      } else if (kbParam === '1' || kbParam === 'true') {
+        setKeyboardVisible(true);
+      }
+      const handParam = params.get('hand');
+      if (handParam === 'both' || handParam === 'R' || handParam === 'L') {
+        state.handFilter = handParam;
+        el.handBtns.forEach((b) => b.classList.toggle('active', b.dataset.hand === handParam));
+      }
+      const tempoParam = parseInt(params.get('tempo') || '', 10);
+      if (Number.isFinite(tempoParam) && tempoParam >= 40 && tempoParam <= 125) {
+        state.tempoPct = tempoParam;
+      }
+      const modeParam = params.get('mode');
+      loadSong(song, true);
+      if (modeParam === 'wait' || modeParam === 'flow' || modeParam === 'demo') {
+        state.mode = modeParam;
+        el.modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === modeParam));
+        resetSongState();
+        if (modeParam === 'demo') startPlayback();
+      }
+      return;
+    }
+
+    // Levels / home screen
+    const levelMatch = path.match(/^\/level\/([1-6])$/);
+    const lvl = levelMatch ? levelMatch[1] : (params.get('level') || 'all');
+    const comp = params.get('comp') || 'all';
+    state.filterLevel = ['all', '1', '2', '3', '4', '5', '6'].includes(lvl) ? lvl : 'all';
+    state.filterComp = ['all', 'white-keys', 'two-hands', 'chords', 'black-keys', 'uploaded'].includes(comp) ? comp : 'all';
+    syncFilterChipUI();
+    showView('map');
+  } finally {
+    isApplyingRoute = false;
+  }
+}
+
 // ---------- VIEW & LEVEL MAP ----------
 function showView(view) {
   state.view = view;
@@ -277,6 +388,7 @@ function showView(view) {
       renderFrame();
     });
   }
+  syncUrl();
 }
 
 function renderHud() {
@@ -448,6 +560,7 @@ function setVisualMode(mode) {
     measureCanvasAndKeys();
     renderFrame();
   }
+  syncUrl({ replace: true });
 }
 
 function setKeyboardVisible(visible) {
@@ -467,12 +580,14 @@ function setKeyboardVisible(visible) {
       renderFrame();
     });
   }
+  syncUrl({ replace: true });
 }
 
 function setMode(mode) {
   state.mode = mode;
   el.modeBtns.forEach((b) => b.classList.toggle('active', b.dataset.mode === mode));
   resetSongState();
+  syncUrl({ replace: true });
   if (mode === 'wait') {
     el.coachStrip.setMessage('Wait Mode active: the song pauses politely until you play the glowing key(s).');
   } else if (mode === 'flow') {
@@ -1713,6 +1828,7 @@ if (el.levelFilters) {
       b.classList.toggle('active', b === btn);
     });
     renderMap();
+    syncUrl({ replace: true });
   });
 }
 
@@ -1725,6 +1841,7 @@ if (el.competencyFilters) {
       b.classList.toggle('active', b === btn);
     });
     renderMap();
+    syncUrl({ replace: true });
   });
 }
 
@@ -1814,6 +1931,7 @@ el.btnRestart.addEventListener('click', () => {
 el.tempoSlider.addEventListener('input', (e) => {
   state.tempoPct = parseInt(e.target.value, 10);
   updateTempoUi();
+  syncUrl({ replace: true });
 });
 
 el.handBtns.forEach((btn) => {
@@ -1821,6 +1939,7 @@ el.handBtns.forEach((btn) => {
     state.handFilter = btn.dataset.hand;
     el.handBtns.forEach((b) => b.classList.toggle('active', b === btn));
     resetSongState();
+    syncUrl({ replace: true });
   });
 });
 
@@ -1919,6 +2038,7 @@ window.addEventListener('resize', () => {
     measureCanvasAndKeys();
     renderFrame();
   }
+  syncUrl({ replace: true });
 });
 
 window.addEventListener('orientationchange', () => {
@@ -1938,6 +2058,7 @@ if ('serviceWorker' in navigator) {
 }
 
 // ---------- INIT ----------
+window.addEventListener('hashchange', applyRouteFromHash);
 el.piano.setPcLabels(MIDI_TO_PC_LABEL);
 try {
   const savedSens = localStorage.getItem(MIC_SENS_KEY);
@@ -1945,8 +2066,13 @@ try {
 } catch (_) {
   applyMicSensitivity(0.65);
 }
+isApplyingRoute = true;
 setVisualMode(state.visualMode);
 setKeyboardVisible(state.showKeyboard);
-renderMap();
 loadSong(SONGS[0], false);
+isApplyingRoute = false;
+applyRouteFromHash();
+if (!window.location.hash) {
+  syncUrl({ replace: true });
+}
 requestAnimationFrame(tick);
